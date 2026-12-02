@@ -330,14 +330,19 @@ export default function App() {
   };
 
   const now = new Date();
-  const isUploadPhase = settings && now <= new Date(settings.upload_deadline);
-  const isVotePhase =
-    settings &&
-    now > new Date(settings.upload_deadline) &&
-    now <= new Date(settings.vote_deadline);
+  const uploadDeadline = settings?.upload_deadline ? new Date(settings.upload_deadline) : null;
+  const voteDeadline = settings?.vote_deadline ? new Date(settings.vote_deadline) : null;
 
-  // Per gli utenti comuni la galleria è visibile solo quando inizia la fase di votazione
-  const canPublicSeeGallery = Boolean(isVotePhase);
+  const isUploadPhase = Boolean(uploadDeadline && now <= uploadDeadline);
+  const isVotePhase = Boolean(
+    uploadDeadline &&
+    voteDeadline &&
+    now > uploadDeadline &&
+    now <= voteDeadline
+  );
+
+  // Gli utenti normali vedono galleria e voti SOLO quando inizia la fase di votazione
+  const showPublicGallery = !isAdmin && isVotePhase;
 
   return (
     <div style={{ backgroundColor: '#0f172a', color: '#f8fafc', minHeight: '100vh', fontFamily: 'Segoe UI, sans-serif' }}>
@@ -382,8 +387,8 @@ export default function App() {
           <>
             <div style={{ background: '#1e293b', borderLeft: '4px solid #0284c7', padding: '15px 20px', borderRadius: '6px', marginBottom: '30px' }}>
               <h3 style={{ margin: '0 0 10px 0', color: '#38bdf8' }}>Stato delle Fasi</h3>
-              <p style={{ margin: '4px 0' }}>📸 <strong>Fine Caricamento Foto:</strong> {settings ? new Date(settings.upload_deadline).toLocaleString() : '...'}</p>
-              <p style={{ margin: '4px 0' }}>🗳️ <strong>Inizio e Fine Votazione:</strong> {settings ? `${new Date(settings.upload_deadline).toLocaleString()} → ${new Date(settings.vote_deadline).toLocaleString()}` : '...'}</p>
+              <p style={{ margin: '4px 0' }}>📸 <strong>Fine Caricamento Foto:</strong> {uploadDeadline ? uploadDeadline.toLocaleString() : '...'}</p>
+              <p style={{ margin: '4px 0' }}>🗳️ <strong>Inizio e Fine Votazione:</strong> {uploadDeadline && voteDeadline ? `${uploadDeadline.toLocaleString()} → ${voteDeadline.toLocaleString()}` : '...'}</p>
               <p style={{ marginTop: '10px', fontWeight: 'bold', color: isUploadPhase ? '#34d399' : isVotePhase ? '#f59e0b' : '#ef4444' }}>
                 Fase Attuale: {isUploadPhase ? 'Caricamento Foto in corso' : isVotePhase ? 'Votazione Aperta' : 'Contest Concluso'}
               </p>
@@ -418,62 +423,64 @@ export default function App() {
               </section>
             )}
 
-            {/* Galleria e votazione pubblica: visibile solo all'inizio della fase di votazione */}
-            <section style={{ marginBottom: '40px' }}>
-              <h3>Galleria Foto Team e Votazioni</h3>
-              {!canPublicSeeGallery ? (
-                <div style={{ background: '#1e293b', padding: '24px', borderRadius: '8px', border: '1px solid #334155', color: '#94a3b8' }}>
-                  🔒 La galleria e le votazioni sono attualmente bloccate. Saranno disponibili all'apertura della fase di votazione
-                  {settings ? ` (${new Date(settings.upload_deadline).toLocaleString()})` : ''}.
-                </div>
-              ) : (
-                <>
-                  <p style={{ color: '#94a3b8' }}>
-                    Hai espresso <strong>{userVotes.length}</strong> voti (massimo 4 preferenze).
-                  </p>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '20px', marginTop: '20px' }}>
-                    {photos.map((photo) => {
-                      const isVoted = userVotes.includes(photo.id);
-                      return (
-                        <div
-                          key={photo.id}
-                          style={{
-                            background: '#1e293b',
-                            borderRadius: '8px',
-                            overflow: 'hidden',
-                            border: isVoted ? '2px solid #38bdf8' : '1px solid #334155'
-                          }}
-                        >
-                          <img
-                            src={photo.photo_url}
-                            alt={photo.team_name}
-                            style={{ width: '100%', height: '200px', objectFit: 'cover' }}
-                          />
-                          <div style={{ padding: '15px' }}>
-                            <h4 style={{ margin: '0 0 10px 0' }}>{photo.team_name}</h4>
-                            <button
-                              onClick={() => handleVoteToggle(photo.id)}
-                              style={{
-                                width: '100%',
-                                padding: '10px',
-                                border: 'none',
-                                borderRadius: '6px',
-                                cursor: 'pointer',
-                                background: isVoted ? '#ef4444' : '#0284c7',
-                                color: '#fff',
-                                fontWeight: 'bold'
-                              }}
-                            >
-                              {isVoted ? 'Rimuovi Voto ✕' : 'Vota Foto ★'}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+            {/* Galleria e votazione pubblica: visibile solo ai non-admin nella fase di votazione */}
+            {!isAdmin && (
+              <section style={{ marginBottom: '40px' }}>
+                <h3>Galleria Foto Team e Votazioni</h3>
+                {!showPublicGallery ? (
+                  <div style={{ background: '#1e293b', padding: '24px', borderRadius: '8px', border: '1px solid #334155', color: '#94a3b8' }}>
+                    🔒 La galleria e le votazioni sono attualmente bloccate. Saranno disponibili all'apertura della fase di votazione
+                    {uploadDeadline ? ` (${uploadDeadline.toLocaleString()})` : ''}.
                   </div>
-                </>
-              )}
-            </section>
+                ) : (
+                  <>
+                    <p style={{ color: '#94a3b8' }}>
+                      Hai espresso <strong>{userVotes.length}</strong> voti (massimo 4 preferenze).
+                    </p>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '20px', marginTop: '20px' }}>
+                      {photos.map((photo) => {
+                        const isVoted = userVotes.includes(photo.id);
+                        return (
+                          <div
+                            key={photo.id}
+                            style={{
+                              background: '#1e293b',
+                              borderRadius: '8px',
+                              overflow: 'hidden',
+                              border: isVoted ? '2px solid #38bdf8' : '1px solid #334155'
+                            }}
+                          >
+                            <img
+                              src={photo.photo_url}
+                              alt={photo.team_name}
+                              style={{ width: '100%', height: '200px', objectFit: 'cover' }}
+                            />
+                            <div style={{ padding: '15px' }}>
+                              <h4 style={{ margin: '0 0 10px 0' }}>{photo.team_name}</h4>
+                              <button
+                                onClick={() => handleVoteToggle(photo.id)}
+                                style={{
+                                  width: '100%',
+                                  padding: '10px',
+                                  border: 'none',
+                                  borderRadius: '6px',
+                                  cursor: 'pointer',
+                                  background: isVoted ? '#ef4444' : '#0284c7',
+                                  color: '#fff',
+                                  fontWeight: 'bold'
+                                }}
+                              >
+                                {isVoted ? 'Rimuovi Voto ✕' : 'Vota Foto ★'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </section>
+            )}
 
             {/* Sezione Admin con sottosezione Galleria sempre visibile e in tempo reale */}
             {isAdmin && (
