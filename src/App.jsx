@@ -17,6 +17,7 @@ export default function App() {
 
   const [settings, setSettings] = useState(null);
   const [photos, setPhotos] = useState([]);
+  const [allVotes, setAllVotes] = useState([]);
   const [userVotes, setUserVotes] = useState([]);
   const [adminEmails, setAdminEmails] = useState([]);
 
@@ -42,7 +43,10 @@ export default function App() {
     if (activeEmail) {
       fetchPhotos();
       fetchUserVotes(activeEmail);
-      if (isAdmin) fetchAdminEmails();
+      if (isAdmin) {
+        fetchAdminEmails();
+        fetchAllVotes();
+      }
     }
   }, [activeEmail, isAdmin]);
 
@@ -56,12 +60,20 @@ export default function App() {
           fetchPhotos();
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'votes' },
+        () => {
+          fetchAllVotes();
+          if (activeEmail) fetchUserVotes(activeEmail);
+        }
+      )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [activeEmail]);
 
   const checkUserRole = async (userEmail) => {
     const cleaned = (userEmail || '').trim().toLowerCase();
@@ -109,6 +121,13 @@ export default function App() {
       .select('*')
       .order('id', { ascending: false });
     if (!error) setPhotos(data || []);
+  };
+
+  const fetchAllVotes = async () => {
+    const { data, error } = await supabase
+      .from('votes')
+      .select('photo_id, voter_email');
+    if (!error) setAllVotes(data || []);
   };
 
   const fetchUserVotes = async (voterEmail = activeEmail) => {
@@ -243,6 +262,7 @@ export default function App() {
       }
     }
     fetchUserVotes(activeEmail);
+    fetchAllVotes();
   };
 
   const handleAddAdminEmail = async (e) => {
@@ -319,6 +339,25 @@ export default function App() {
     now <= voteDeadline
   );
   const showPublicGallery = !isAdmin && isVotePhase;
+
+  const voteCountByPhoto = allVotes.reduce((acc, v) => {
+    acc[v.photo_id] = (acc[v.photo_id] || 0) + 1;
+    return acc;
+  }, {});
+
+  const leaderboard = [...photos]
+    .map((photo) => ({
+      ...photo,
+      votesCount: voteCountByPhoto[photo.id] || 0
+    }))
+    .sort((a, b) => b.votesCount - a.votesCount || a.id - b.id);
+
+  const getMedal = (index) => {
+    if (index === 0) return '🥇';
+    if (index === 1) return '🥈';
+    if (index === 2) return '🥉';
+    return `#${index + 1}`;
+  };
 
   return (
     <div style={{ backgroundColor: '#0f172a', color: '#f8fafc', minHeight: '100vh', fontFamily: 'Segoe UI, sans-serif' }}>
@@ -439,6 +478,61 @@ export default function App() {
             {isAdmin && (
               <section style={{ marginTop: '50px', borderTop: '2px solid #334155', paddingTop: '30px' }}>
                 <h2 style={{ color: '#f59e0b' }}>🛠️ Pannello Amministrazione</h2>
+
+                <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '25px', border: '1px solid #334155' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                    <h3 style={{ margin: 0, color: '#f59e0b' }}>🏆 Podio e Classifica Voti ({allVotes.length} voti totali)</h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fetchPhotos();
+                        fetchAllVotes();
+                      }}
+                      style={{ background: '#334155', color: '#fff', border: '1px solid #64748b', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '13px' }}
+                    >
+                      Aggiorna classifica
+                    </button>
+                  </div>
+                  {leaderboard.length === 0 ? (
+                    <p style={{ color: '#94a3b8', marginTop: '12px' }}>Nessuna foto o voto registrato al momento.</p>
+                  ) : (
+                    <div style={{ display: 'grid', gap: '10px', marginTop: '15px' }}>
+                      {leaderboard.map((item, idx) => (
+                        <div
+                          key={item.id}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '12px',
+                            background: '#0f172a',
+                            padding: '10px 14px',
+                            borderRadius: '6px',
+                            border: idx < 3 ? '1px solid #f59e0b' : '1px solid #334155'
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                            <strong style={{ fontSize: '18px', minWidth: '32px' }}>{getMedal(idx)}</strong>
+                            <img
+                              src={item.photo_url}
+                              alt={item.team_name}
+                              style={{ width: '52px', height: '52px', objectFit: 'cover', borderRadius: '4px' }}
+                            />
+                            <div>
+                              <div style={{ fontWeight: 'bold' }}>{item.team_name}</div>
+                              <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+                                Caricata da: {item.uploaded_by || 'N/D'}
+                              </div>
+                            </div>
+                          </div>
+                          <div style={{ fontWeight: 'bold', color: '#38bdf8', fontSize: '16px', whiteSpace: 'nowrap' }}>
+                            {item.votesCount} {item.votesCount === 1 ? 'voto' : 'voti'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
 
                 <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '25px', border: '1px solid #334155' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
