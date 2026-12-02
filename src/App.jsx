@@ -249,8 +249,8 @@ export default function App() {
         return;
       }
     } else {
-      if (userVotes.length >= 4) {
-        alert('Puoi esprimere un massimo di 4 voti.');
+      if (userVotes.length >= 3) {
+        alert('Puoi esprimere un massimo di 3 voti.');
         return;
       }
       const { error } = await supabase
@@ -439,7 +439,7 @@ export default function App() {
                 ) : (
                   <>
                     <p style={{ color: '#94a3b8' }}>
-                      Hai espresso <strong>{userVotes.length}</strong> voti (massimo 4 preferenze).
+                      Hai espresso <strong>{userVotes.length}</strong> voti (massimo 3 preferenze).
                     </p>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '20px', marginTop: '20px' }}>
                       {photos.map((photo) => {
