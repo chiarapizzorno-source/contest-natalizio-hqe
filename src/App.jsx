@@ -6,9 +6,17 @@ const supabase = createClient(
   import.meta.env.VITE_SUPABASE_ANON_KEY
 );
 
+const STORAGE_USER_KEY = 'hqe_contest_user_email';
+
 export default function App() {
   const [session, setSession] = useState(null);
-  const [email, setEmail] = useState('');
+  const [guestEmail, setGuestEmail] = useState(() => {
+    return (localStorage.getItem(STORAGE_USER_KEY) || '').trim().toLowerCase();
+  });
+
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [requiresPassword, setRequiresPassword] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
 
   const [settings, setSettings] = useState(null);
@@ -25,23 +33,31 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [whitelistLoading, setWhitelistLoading] = useState(false);
 
-  const checkUserRole = async (userEmail) => {
-    if (!userEmail) {
+  const activeEmail = session?.user?.email
+    ? session.user.email.trim().toLowerCase()
+    : guestEmail;
+
+  const checkAdminStatus = async (targetEmail) => {
+    const cleaned = (targetEmail || '').trim().toLowerCase();
+    if (!cleaned) {
       setIsAdmin(false);
-      return;
+      return false;
     }
+
     const { data, error } = await supabase
       .from('users_whitelist')
       .select('is_admin')
-      .eq('email', userEmail.trim().toLowerCase())
+      .eq('email', cleaned)
       .single();
 
-    if (error) {
-      console.error('Errore controllo ruolo:', error);
+    if (error || !data) {
       setIsAdmin(false);
-      return;
+      return false;
     }
-    setIsAdmin(Boolean(data?.is_admin));
+
+    const adminFlag = Boolean(data.is_admin);
+    setIsAdmin(adminFlag);
+    return adminFlag;
   };
 
   const fetchSettings = async () => {
@@ -70,14 +86,17 @@ export default function App() {
     setPhotos(data || []);
   };
 
-  const fetchUserVotes = async (currentEmail) => {
-    const targetEmail = (currentEmail || session?.user?.email || '').trim().toLowerCase();
-    if (!targetEmail) return;
+  const fetchUserVotes = async (targetEmail = activeEmail) => {
+    const cleaned = (targetEmail || '').trim().toLowerCase();
+    if (!cleaned) {
+      setUserVotes([]);
+      return;
+    }
 
     const { data, error } = await supabase
       .from('votes')
       .select('photo_id')
-      .eq('voter_email', targetEmail);
+      .eq('voter_email', cleaned);
 
     if (error) {
       console.error('Errore fetchUserVotes:', error);
@@ -103,41 +122,63 @@ export default function App() {
   };
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      if (session?.user?.email) {
-        checkUserRole(session.user.email);
-        fetchUserVotes(session.user.email);
-      }
-    });
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      if (session?.user?.email) {
-        checkUserRole(session.user.email);
-        fetchUserVotes(session.user.email);
-      } else {
-        setIsAdmin(false);
-        setUserVotes([]);
-      }
-    });
-
     fetchSettings();
     fetchPhotos();
+
+    supabase.auth.getSession().then(async ({ data: { session } }) => {
+      setSession(session);
+      if (session?.user?.email) {
+        const cleaned = session.user.email.trim().toLowerCase();
+        const adminFlag = await checkAdminStatus(cleaned);
+        await fetchUserVotes(cleaned);
+        if (adminFlag) {
+          await fetchWhitelist();
+        }
+      } else if (guestEmail) {
+        const { data } = await supabase
+          .from('users_whitelist')
+          .select('email, is_admin')
+          .eq('email', guestEmail)
+          .single();
+
+        if (!data) {
+          localStorage.removeItem(STORAGE_USER_KEY);
+          setGuestEmail('');
+        } else if (data.is_admin) {
+          localStorage.removeItem(STORAGE_USER_KEY);
+          setGuestEmail('');
+          setEmailInput(guestEmail);
+          setRequiresPassword(true);
+        } else {
+          setIsAdmin(false);
+          await fetchUserVotes(guestEmail);
+        }
+      }
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      setSession(session);
+      if (session?.user?.email) {
+        const cleaned = session.user.email.trim().toLowerCase();
+        const adminFlag = await checkAdminStatus(cleaned);
+        await fetchUserVotes(cleaned);
+        if (adminFlag) {
+          await fetchWhitelist();
+        }
+      } else {
+        setIsAdmin(false);
+      }
+    });
+
     return () => subscription.unsubscribe();
   }, []);
 
   useEffect(() => {
-    if (session) {
-      fetchPhotos();
-      fetchUserVotes(session.user.email);
-      if (isAdmin) {
-        fetchWhitelist();
-      }
+    if (activeEmail && isAdmin) {
+      fetchWhitelist();
     }
-  }, [session, isAdmin]);
+  }, [activeEmail, isAdmin]);
 
-  // Aggiornamento in tempo reale della galleria quando arrivano nuove foto
   useEffect(() => {
     const channel = supabase
       .channel('team-photos-realtime')
@@ -159,11 +200,15 @@ export default function App() {
     e.preventDefault();
     setLoading(true);
 
-    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedEmail = emailInput.trim().toLowerCase();
+    if (!normalizedEmail) {
+      setLoading(false);
+      return;
+    }
 
     const { data: allowed, error: checkErr } = await supabase
       .from('users_whitelist')
-      .select('email')
+      .select('email, is_admin')
       .eq('email', normalizedEmail)
       .single();
 
@@ -173,15 +218,68 @@ export default function App() {
       return;
     }
 
-    const { error } = await supabase.auth.signInWithOtp({ email: normalizedEmail });
-    if (error) alert(error.message);
-    else alert('Magic Link inviato! Controlla la tua casella di posta aziendale.');
+    if (allowed.is_admin) {
+      if (!requiresPassword) {
+        setRequiresPassword(true);
+        setLoading(false);
+        return;
+      }
+
+      if (!passwordInput) {
+        alert('Inserisci la password admin.');
+        setLoading(false);
+        return;
+      }
+
+      const { error: signInErr } = await supabase.auth.signInWithPassword({
+        email: normalizedEmail,
+        password: passwordInput
+      });
+
+      if (signInErr) {
+        alert(`Accesso admin non riuscito: ${signInErr.message}`);
+        setLoading(false);
+        return;
+      }
+
+      localStorage.removeItem(STORAGE_USER_KEY);
+      setGuestEmail('');
+      setIsAdmin(true);
+      setEmailInput('');
+      setPasswordInput('');
+      setRequiresPassword(false);
+      await fetchUserVotes(normalizedEmail);
+      await fetchWhitelist();
+      setLoading(false);
+      return;
+    }
+
+    localStorage.setItem(STORAGE_USER_KEY, normalizedEmail);
+    setGuestEmail(normalizedEmail);
+    setIsAdmin(false);
+    setEmailInput('');
+    setPasswordInput('');
+    setRequiresPassword(false);
+    await fetchUserVotes(normalizedEmail);
     setLoading(false);
+  };
+
+  const handleLogout = async () => {
+    if (session) {
+      await supabase.auth.signOut();
+    }
+    localStorage.removeItem(STORAGE_USER_KEY);
+    setGuestEmail('');
+    setSession(null);
+    setIsAdmin(false);
+    setRequiresPassword(false);
+    setPasswordInput('');
+    setUserVotes([]);
   };
 
   const handleUpload = async (e) => {
     e.preventDefault();
-    if (!file || !teamName.trim()) return;
+    if (!file || !teamName.trim() || !activeEmail) return;
 
     if (settings && new Date() > new Date(settings.upload_deadline) && !isAdmin) {
       alert('Il termine per il caricamento delle foto è scaduto!');
@@ -210,7 +308,7 @@ export default function App() {
       {
         team_name: teamName.trim(),
         photo_url: publicUrl,
-        uploaded_by: session.user.email.toLowerCase()
+        uploaded_by: activeEmail
       }
     ]);
 
@@ -228,6 +326,8 @@ export default function App() {
   };
 
   const handleVoteToggle = async (photoId) => {
+    if (!activeEmail) return;
+
     const now = new Date();
     if (!settings || now <= new Date(settings.upload_deadline)) {
       alert('Le votazioni non sono ancora aperte.');
@@ -238,14 +338,13 @@ export default function App() {
       return;
     }
 
-    const voterEmail = session.user.email.toLowerCase();
     const hasVoted = userVotes.includes(photoId);
 
     if (hasVoted) {
       const { error } = await supabase
         .from('votes')
         .delete()
-        .match({ voter_email: voterEmail, photo_id: photoId });
+        .match({ voter_email: activeEmail, photo_id: photoId });
 
       if (error) {
         alert(`Errore rimozione voto: ${error.message}`);
@@ -258,7 +357,7 @@ export default function App() {
       }
       const { error } = await supabase
         .from('votes')
-        .insert([{ voter_email: voterEmail, photo_id: photoId }]);
+        .insert([{ voter_email: activeEmail, photo_id: photoId }]);
 
       if (error) {
         alert(`Errore inserimento voto: ${error.message}`);
@@ -266,7 +365,7 @@ export default function App() {
       }
     }
 
-    await fetchUserVotes(voterEmail);
+    await fetchUserVotes(activeEmail);
   };
 
   const handleAddWhitelist = async (e) => {
@@ -341,7 +440,6 @@ export default function App() {
     now <= voteDeadline
   );
 
-  // Gli utenti normali vedono galleria e voti SOLO quando inizia la fase di votazione
   const showPublicGallery = !isAdmin && isVotePhase;
 
   return (
@@ -350,36 +448,53 @@ export default function App() {
         <h1 style={{ margin: 0, color: '#38bdf8', fontSize: '24px', letterSpacing: '1px' }}>
           HQE | <span style={{ color: '#ef4444' }}>CONTEST NATALIZIO</span>
         </h1>
-        {session && (
+        {activeEmail && (
           <button
-            onClick={() => supabase.auth.signOut()}
+            onClick={handleLogout}
             style={{ background: '#475569', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer' }}
           >
-            Esci ({session.user.email})
+            Esci ({activeEmail})
           </button>
         )}
       </header>
 
       <main style={{ maxWidth: '1000px', margin: '0 auto', padding: '30px 20px' }}>
-        {!session ? (
+        {!activeEmail ? (
           <div style={{ background: '#1e293b', padding: '40px', borderRadius: '12px', textAlign: 'center', maxWidth: '450px', margin: '50px auto', border: '1px solid #334155' }}>
             <h2 style={{ marginTop: 0, color: '#38bdf8' }}>CONTEST NATALIZIO HQE</h2>
-            <p style={{ color: '#94a3b8', fontSize: '14px' }}>Inserisci la tua email aziendale per accedere all'app.</p>
+            <p style={{ color: '#94a3b8', fontSize: '14px' }}>
+              {requiresPassword
+                ? 'Account admin rilevato: inserisci la password per accedere.'
+                : 'Inserisci la tua email aziendale per accedere all\'app.'}
+            </p>
             <form onSubmit={handleLogin} style={{ marginTop: '20px' }}>
               <input
                 type="email"
                 placeholder="nome.cognome@hqe.it"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                value={emailInput}
+                onChange={(e) => {
+                  setEmailInput(e.target.value);
+                  if (requiresPassword) setRequiresPassword(false);
+                }}
                 required
-                style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff', marginBottom: '15px', boxSizing: 'border-box' }}
+                style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff', marginBottom: '12px', boxSizing: 'border-box' }}
               />
+              {requiresPassword && (
+                <input
+                  type="password"
+                  placeholder="Password admin"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  required
+                  style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff', marginBottom: '15px', boxSizing: 'border-box' }}
+                />
+              )}
               <button
                 type="submit"
                 disabled={loading}
                 style={{ width: '100%', padding: '12px', background: '#0284c7', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}
               >
-                Invia Magic Link di Accesso
+                {requiresPassword ? 'Accedi come Admin' : 'Entra'}
               </button>
             </form>
           </div>
@@ -423,7 +538,6 @@ export default function App() {
               </section>
             )}
 
-            {/* Galleria e votazione pubblica: visibile solo ai non-admin nella fase di votazione */}
             {!isAdmin && (
               <section style={{ marginBottom: '40px' }}>
                 <h3>Galleria Foto Team e Votazioni</h3>
@@ -482,12 +596,10 @@ export default function App() {
               </section>
             )}
 
-            {/* Sezione Admin con sottosezione Galleria sempre visibile e in tempo reale */}
             {isAdmin && (
               <section style={{ marginTop: '50px', borderTop: '2px solid #334155', paddingTop: '30px' }}>
                 <h2 style={{ color: '#f59e0b' }}>🛠️ Pannello Amministrazione</h2>
 
-                {/* Sottosezione Galleria Admin sempre visibile */}
                 <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '25px', border: '1px solid #334155' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
                     <h3 style={{ margin: 0, color: '#38bdf8' }}>🖼️ Galleria Admin (Live - {photos.length} foto)</h3>
