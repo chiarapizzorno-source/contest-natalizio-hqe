@@ -12,11 +12,8 @@ export default function App() {
   const [activeEmail, setActiveEmail] = useState(() => {
     return (localStorage.getItem(STORAGE_USER_KEY) || '').trim().toLowerCase();
   });
-  const [emailInput, setEmailInput] = useState('');
-
+  const [email, setEmail] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
-  const [adminUnlocked, setAdminUnlocked] = useState(false);
-  const [adminPasswordInput, setAdminPasswordInput] = useState('');
 
   const [settings, setSettings] = useState(null);
   const [photos, setPhotos] = useState([]);
@@ -30,110 +27,24 @@ export default function App() {
   const [uploadDeadlineInput, setUploadDeadlineInput] = useState('');
   const [voteDeadlineInput, setVoteDeadlineInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [whitelistLoading, setWhitelistLoading] = useState(false);
-
-  const fetchSettings = async () => {
-    const { data, error } = await supabase.from('contest_settings').select('*').single();
-    if (error) {
-      console.error('Errore fetchSettings:', error);
-      return;
-    }
-    if (data) {
-      setSettings(data);
-      setUploadDeadlineInput(new Date(data.upload_deadline).toISOString().slice(0, 16));
-      setVoteDeadlineInput(new Date(data.vote_deadline).toISOString().slice(0, 16));
-    }
-  };
-
-  const fetchPhotos = async () => {
-    const { data, error } = await supabase
-      .from('team_photos')
-      .select('*')
-      .order('id', { ascending: false });
-
-    if (error) {
-      console.error('Errore fetchPhotos:', error);
-      return;
-    }
-    setPhotos(data || []);
-  };
-
-  const fetchUserVotes = async (targetEmail = activeEmail) => {
-    const cleaned = (targetEmail || '').trim().toLowerCase();
-    if (!cleaned) {
-      setUserVotes([]);
-      return;
-    }
-
-    const { data, error } = await supabase
-      .from('votes')
-      .select('photo_id')
-      .eq('voter_email', cleaned);
-
-    if (error) {
-      console.error('Errore fetchUserVotes:', error);
-      return;
-    }
-    setUserVotes((data || []).map((v) => v.photo_id));
-  };
-
-  const fetchWhitelist = async () => {
-    setWhitelistLoading(true);
-    const { data, error } = await supabase
-      .from('users_whitelist')
-      .select('*')
-      .order('email');
-
-    setWhitelistLoading(false);
-    if (error) {
-      console.error('Errore fetchWhitelist:', error);
-      alert(`Errore caricamento whitelist: ${error.message}`);
-      return;
-    }
-    setWhitelist(data || []);
-  };
-
-  const checkUserInWhitelist = async (targetEmail) => {
-    const cleaned = (targetEmail || '').trim().toLowerCase();
-    if (!cleaned) return null;
-
-    const { data, error } = await supabase
-      .from('users_whitelist')
-      .select('email, is_admin')
-      .eq('email', cleaned)
-      .single();
-
-    if (error || !data) {
-      return null;
-    }
-    return data;
-  };
 
   useEffect(() => {
+    if (activeEmail) {
+      checkUserRole(activeEmail);
+      fetchPhotos();
+      fetchUserVotes(activeEmail);
+    }
     fetchSettings();
     fetchPhotos();
-
-    if (activeEmail) {
-      checkUserInWhitelist(activeEmail).then(async (row) => {
-        if (!row) {
-          localStorage.removeItem(STORAGE_USER_KEY);
-          setActiveEmail('');
-          setIsAdmin(false);
-          setAdminUnlocked(false);
-          return;
-        }
-        setIsAdmin(Boolean(row.is_admin));
-        setAdminUnlocked(false);
-        await fetchUserVotes(activeEmail);
-      });
-    }
   }, []);
 
   useEffect(() => {
-    if (activeEmail && isAdmin && adminUnlocked) {
-      fetchWhitelist();
+    if (activeEmail) {
+      fetchPhotos();
+      fetchUserVotes(activeEmail);
+      if (isAdmin) fetchWhitelist();
     }
-  }, [activeEmail, isAdmin, adminUnlocked]);
+  }, [activeEmail, isAdmin]);
 
   useEffect(() => {
     const channel = supabase
@@ -152,18 +63,65 @@ export default function App() {
     };
   }, []);
 
+  const checkUserRole = async (userEmail) => {
+    const { data, error } = await supabase
+      .from('users_whitelist')
+      .select('is_admin')
+      .eq('email', userEmail.trim().toLowerCase())
+      .single();
+    if (!error && data) setIsAdmin(Boolean(data.is_admin));
+  };
+
+  const fetchSettings = async () => {
+    const { data, error } = await supabase.from('contest_settings').select('*').single();
+    if (!error && data) {
+      setSettings(data);
+      setUploadDeadlineInput(new Date(data.upload_deadline).toISOString().slice(0, 16));
+      setVoteDeadlineInput(new Date(data.vote_deadline).toISOString().slice(0, 16));
+    }
+  };
+
+  const fetchPhotos = async () => {
+    const { data, error } = await supabase
+      .from('team_photos')
+      .select('*')
+      .order('id', { ascending: false });
+    if (!error) setPhotos(data || []);
+  };
+
+  const fetchUserVotes = async (voterEmail = activeEmail) => {
+    if (!voterEmail) return;
+    const { data, error } = await supabase
+      .from('votes')
+      .select('photo_id')
+      .eq('voter_email', voterEmail.trim().toLowerCase());
+    if (!error) setUserVotes((data || []).map((v) => v.photo_id));
+  };
+
+  const fetchWhitelist = async () => {
+    const { data, error } = await supabase
+      .from('users_whitelist')
+      .select('*')
+      .order('email');
+    if (error) {
+      alert(`Errore caricamento whitelist: ${error.message}`);
+      return;
+    }
+    setWhitelist(data || []);
+  };
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setLoading(true);
 
-    const normalizedEmail = emailInput.trim().toLowerCase();
-    if (!normalizedEmail) {
-      setLoading(false);
-      return;
-    }
+    const normalizedEmail = email.trim().toLowerCase();
+    const { data: allowed, error } = await supabase
+      .from('users_whitelist')
+      .select('email, is_admin')
+      .eq('email', normalizedEmail)
+      .single();
 
-    const allowed = await checkUserInWhitelist(normalizedEmail);
-    if (!allowed) {
+    if (error || !allowed) {
       alert('Email non presente tra le utenze autorizzate.');
       setLoading(false);
       return;
@@ -172,80 +130,45 @@ export default function App() {
     localStorage.setItem(STORAGE_USER_KEY, normalizedEmail);
     setActiveEmail(normalizedEmail);
     setIsAdmin(Boolean(allowed.is_admin));
-    setAdminUnlocked(false);
-    setAdminPasswordInput('');
-    setEmailInput('');
+    setEmail('');
     await fetchUserVotes(normalizedEmail);
     setLoading(false);
   };
 
-  const handleUnlockAdmin = async (e) => {
-    e.preventDefault();
-    if (!activeEmail || !isAdmin) return;
-
-    setLoading(true);
-    const { error } = await supabase.auth.signInWithPassword({
-      email: activeEmail,
-      password: adminPasswordInput
-    });
-    setLoading(false);
-
-    if (error) {
-      alert(`Accesso admin non riuscito: ${error.message}`);
-      return;
-    }
-
-    setAdminUnlocked(true);
-    setAdminPasswordInput('');
-    await fetchWhitelist();
-  };
-
-  const handleLogout = async () => {
-    if (adminUnlocked) {
-      await supabase.auth.signOut().catch(() => {});
-    }
+  const handleLogout = () => {
     localStorage.removeItem(STORAGE_USER_KEY);
     setActiveEmail('');
     setIsAdmin(false);
-    setAdminUnlocked(false);
-    setAdminPasswordInput('');
     setUserVotes([]);
   };
 
   const handleUpload = async (e) => {
     e.preventDefault();
-    if (!file || !teamName.trim() || !activeEmail) return;
+    if (!file || !teamName || !activeEmail) return;
 
-    if (settings && new Date() > new Date(settings.upload_deadline) && !adminUnlocked) {
+    if (settings && new Date() > new Date(settings.upload_deadline) && !isAdmin) {
       alert('Il termine per il caricamento delle foto è scaduto!');
       return;
     }
 
     setLoading(true);
     const fileExt = file.name.split('.').pop();
-    const filePath = `${Date.now()}_${Math.random().toString(36).slice(2)}.${fileExt}`;
+    const filePath = `${Date.now()}_${Math.random()}.${fileExt}`;
 
-    const { error: uploadErr } = await supabase.storage
-      .from('contest-photos')
-      .upload(filePath, file);
-
+    const { error: uploadErr } = await supabase.storage.from('contest-photos').upload(filePath, file);
     if (uploadErr) {
       alert(uploadErr.message);
       setLoading(false);
       return;
     }
 
-    const { data: { publicUrl } } = supabase.storage
-      .from('contest-photos')
-      .getPublicUrl(filePath);
+    const { data: { publicUrl } } = supabase.storage.from('contest-photos').getPublicUrl(filePath);
 
-    const { error: insertErr } = await supabase.from('team_photos').insert([
-      {
-        team_name: teamName.trim(),
-        photo_url: publicUrl,
-        uploaded_by: activeEmail
-      }
-    ]);
+    const { error: insertErr } = await supabase.from('team_photos').insert([{
+      team_name: teamName,
+      photo_url: publicUrl,
+      uploaded_by: activeEmail
+    }]);
 
     if (insertErr) {
       alert(insertErr.message);
@@ -256,13 +179,12 @@ export default function App() {
     setTeamName('');
     setFile(null);
     setLoading(false);
-    await fetchPhotos();
+    fetchPhotos();
     alert('Foto caricata con successo!');
   };
 
   const handleVoteToggle = async (photoId) => {
     if (!activeEmail || !settings) return;
-
     const now = new Date();
     if (now < new Date(settings.upload_deadline)) {
       alert('Le votazioni non sono ancora aperte.');
@@ -280,7 +202,6 @@ export default function App() {
         .from('votes')
         .delete()
         .match({ voter_email: activeEmail, photo_id: photoId });
-
       if (error) {
         alert(`Errore rimozione voto: ${error.message}`);
         return;
@@ -293,50 +214,39 @@ export default function App() {
       const { error } = await supabase
         .from('votes')
         .insert([{ voter_email: activeEmail, photo_id: photoId }]);
-
       if (error) {
         alert(`Errore inserimento voto: ${error.message}`);
         return;
       }
     }
-
-    await fetchUserVotes(activeEmail);
+    fetchUserVotes(activeEmail);
   };
 
   const handleAddWhitelist = async (e) => {
     if (e && e.preventDefault) e.preventDefault();
     const cleaned = newEmail.trim().toLowerCase();
     if (!cleaned) return;
-
-    setWhitelistLoading(true);
     const { error } = await supabase
       .from('users_whitelist')
       .insert([{ email: cleaned, is_admin: false }]);
-    setWhitelistLoading(false);
-
     if (error) {
-      alert(`Impossibile aggiungere l'email: ${error.message}`);
+      alert(`Errore aggiunta email: ${error.message}`);
       return;
     }
-
     setNewEmail('');
-    await fetchWhitelist();
+    fetchWhitelist();
   };
 
   const handleRemoveWhitelist = async (targetEmail) => {
-    setWhitelistLoading(true);
     const { error } = await supabase
       .from('users_whitelist')
       .delete()
       .eq('email', targetEmail);
-    setWhitelistLoading(false);
-
     if (error) {
-      alert(`Impossibile rimuovere l'email: ${error.message}`);
+      alert(`Errore rimozione email: ${error.message}`);
       return;
     }
-
-    await fetchWhitelist();
+    fetchWhitelist();
   };
 
   const handleSaveDeadlines = async () => {
@@ -347,41 +257,27 @@ export default function App() {
         vote_deadline: new Date(voteDeadlineInput).toISOString()
       })
       .eq('id', 1);
-
     if (error) {
       alert(`Errore salvataggio scadenze: ${error.message}`);
       return;
     }
-
-    await fetchSettings();
+    fetchSettings();
     alert('Scadenze aggiornate correttamente.');
   };
 
   const now = new Date();
-  const uploadDeadline = settings?.upload_deadline ? new Date(settings.upload_deadline) : null;
-  const voteDeadline = settings?.vote_deadline ? new Date(settings.vote_deadline) : null;
-
-  const isUploadPhase = Boolean(uploadDeadline && now <= uploadDeadline);
-  const isVotePhase = Boolean(
-    uploadDeadline &&
-    voteDeadline &&
-    now > uploadDeadline &&
-    now <= voteDeadline
-  );
-  const showPublicGallery = !adminUnlocked && isVotePhase;
+  const isUploadPhase = settings && now <= new Date(settings.upload_deadline);
+  const isVotePhase = settings && now > new Date(settings.upload_deadline) && now <= new Date(settings.vote_deadline);
+  const showPublicGallery = !isAdmin && isVotePhase;
 
   return (
     <div style={{ backgroundColor: '#0f172a', color: '#f8fafc', minHeight: '100vh', fontFamily: 'Segoe UI, sans-serif' }}>
-      <header style={{ borderBottom: '1px solid #334155', padding: '20px 40px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#1e293b', flexWrap: 'wrap', gap: '12px' }}>
+      <header style={{ borderBottom: '1px solid #334155', padding: '20px 40px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#1e293b' }}>
         <h1 style={{ margin: 0, color: '#38bdf8', fontSize: '24px', letterSpacing: '1px' }}>
           HQE | <span style={{ color: '#ef4444' }}>CONTEST NATALIZIO</span>
         </h1>
         {activeEmail && (
-          <button
-            type="button"
-            onClick={handleLogout}
-            style={{ background: '#475569', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer' }}
-          >
+          <button onClick={handleLogout} style={{ background: '#475569', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer' }}>
             Esci ({activeEmail})
           </button>
         )}
@@ -396,16 +292,12 @@ export default function App() {
               <input
                 type="email"
                 placeholder="nome.cognome@hqe.it"
-                value={emailInput}
-                onChange={(e) => setEmailInput(e.target.value)}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
                 required
                 style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff', marginBottom: '15px', boxSizing: 'border-box' }}
               />
-              <button
-                type="submit"
-                disabled={loading}
-                style={{ width: '100%', padding: '12px', background: '#0284c7', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}
-              >
+              <button type="submit" disabled={loading} style={{ width: '100%', padding: '12px', background: '#0284c7', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>
                 Entra
               </button>
             </form>
@@ -414,14 +306,14 @@ export default function App() {
           <>
             <div style={{ background: '#1e293b', borderLeft: '4px solid #0284c7', padding: '15px 20px', borderRadius: '6px', marginBottom: '30px' }}>
               <h3 style={{ margin: '0 0 10px 0', color: '#38bdf8' }}>Stato delle Fasi</h3>
-              <p style={{ margin: '4px 0' }}>📸 <strong>Fine Caricamento Foto:</strong> {uploadDeadline ? uploadDeadline.toLocaleString() : '...'}</p>
-              <p style={{ margin: '4px 0' }}>🗳️ <strong>Fine Votazione:</strong> {voteDeadline ? voteDeadline.toLocaleString() : '...'}</p>
+              <p style={{ margin: '4px 0' }}>📸 <strong>Fine Caricamento Foto:</strong> {settings ? new Date(settings.upload_deadline).toLocaleString() : '...'}</p>
+              <p style={{ margin: '4px 0' }}>🗳️ <strong>Fine Votazione:</strong> {settings ? new Date(settings.vote_deadline).toLocaleString() : '...'}</p>
               <p style={{ marginTop: '10px', fontWeight: 'bold', color: isUploadPhase ? '#34d399' : isVotePhase ? '#f59e0b' : '#ef4444' }}>
                 Fase Attuale: {isUploadPhase ? 'Caricamento Foto in corso' : isVotePhase ? 'Votazione Aperta' : 'Contest Concluso'}
               </p>
             </div>
 
-            {(isUploadPhase || adminUnlocked) && (
+            {(isUploadPhase || isAdmin) && (
               <section style={{ background: '#1e293b', padding: '25px', borderRadius: '10px', marginBottom: '30px', border: '1px solid #334155' }}>
                 <h3 style={{ marginTop: 0, color: '#38bdf8' }}>Carica la foto del tuo TEAM</h3>
                 <form onSubmit={handleUpload}>
@@ -439,29 +331,25 @@ export default function App() {
                     <label style={{ display: 'block', marginBottom: '5px' }}>Seleziona Immagine:</label>
                     <input type="file" accept="image/*" onChange={(e) => setFile(e.target.files[0])} required />
                   </div>
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    style={{ background: '#10b981', color: '#fff', padding: '10px 20px', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}
-                  >
+                  <button type="submit" disabled={loading} style={{ background: '#10b981', color: '#fff', padding: '10px 20px', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>
                     Carica Foto
                   </button>
                 </form>
               </section>
             )}
 
-            {!adminUnlocked && (
-              <section style={{ marginBottom: '40px' }}>
+            {!isAdmin && (
+              <section>
                 <h3>Galleria Foto Team</h3>
                 {!showPublicGallery ? (
                   <div style={{ background: '#1e293b', padding: '24px', borderRadius: '8px', border: '1px solid #334155', color: '#94a3b8' }}>
-                    🔒 La galleria e le votazioni saranno visibili dall'inizio della fase di votazione
-                    {uploadDeadline ? ` (${uploadDeadline.toLocaleString()})` : ''}.
+                    🔒 La galleria e le votazioni saranno visibili all'inizio della fase di votazione
+                    {settings?.upload_deadline ? ` (${new Date(settings.upload_deadline).toLocaleString()})` : ''}.
                   </div>
                 ) : (
                   <>
                     <p style={{ color: '#94a3b8' }}>
-                      Hai espresso <strong>{userVotes.length}</strong> voti (massimo 4 preferenze).
+                      Hai espresso <strong>{userVotes.length}</strong> voti (minimo 3, massimo 4 preferenze).
                     </p>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '20px', marginTop: '20px' }}>
                       {photos.map((photo) => {
@@ -472,7 +360,6 @@ export default function App() {
                             <div style={{ padding: '15px' }}>
                               <h4 style={{ margin: '0 0 10px 0' }}>{photo.team_name}</h4>
                               <button
-                                type="button"
                                 onClick={() => handleVoteToggle(photo.id)}
                                 style={{
                                   width: '100%',
@@ -501,103 +388,75 @@ export default function App() {
               <section style={{ marginTop: '50px', borderTop: '2px solid #334155', paddingTop: '30px' }}>
                 <h2 style={{ color: '#f59e0b' }}>🛠️ Pannello Amministrazione</h2>
 
-                {!adminUnlocked ? (
-                  <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', border: '1px solid #f59e0b', maxWidth: '460px' }}>
-                    <h3 style={{ marginTop: 0, color: '#f59e0b' }}>Sblocca Sezione Admin</h3>
-                    <p style={{ color: '#94a3b8', fontSize: '13px' }}>
-                      Inserisci la password per <strong>{activeEmail}</strong>.
-                    </p>
-                    <form onSubmit={handleUnlockAdmin} style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                      <input
-                        type="password"
-                        placeholder="Password admin"
-                        value={adminPasswordInput}
-                        onChange={(e) => setAdminPasswordInput(e.target.value)}
-                        required
-                        style={{ padding: '10px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff', flex: 1, minWidth: '180px' }}
-                      />
-                      <button
-                        type="submit"
-                        disabled={loading}
-                        style={{ background: '#f59e0b', color: '#0f172a', border: 'none', padding: '10px 18px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}
-                      >
-                        Sblocca
-                      </button>
-                    </form>
+                <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '25px', border: '1px solid #334155' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                    <h3 style={{ margin: 0, color: '#38bdf8' }}>🖼️ Galleria Admin Live ({photos.length} foto)</h3>
+                    <button
+                      type="button"
+                      onClick={fetchPhotos}
+                      style={{ background: '#334155', color: '#fff', border: '1px solid #64748b', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '13px' }}
+                    >
+                      Aggiorna ora
+                    </button>
                   </div>
-                ) : (
-                  <>
-                    <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '25px', border: '1px solid #334155' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                        <h3 style={{ margin: 0, color: '#38bdf8' }}>🖼️ Galleria Admin Live ({photos.length} foto)</h3>
-                        <button
-                          type="button"
-                          onClick={fetchPhotos}
-                          style={{ background: '#334155', color: '#fff', border: '1px solid #64748b', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '13px' }}
-                        >
-                          Aggiorna ora
-                        </button>
-                      </div>
-                      <p style={{ color: '#94a3b8', fontSize: '13px', marginTop: '8px' }}>
-                        Sempre visibile fin da subito e aggiornata in tempo reale all'arrivo di nuove foto.
-                      </p>
-                      {photos.length === 0 ? (
-                        <p style={{ color: '#94a3b8' }}>Nessuna foto caricata al momento.</p>
-                      ) : (
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '16px', marginTop: '15px' }}>
-                          {photos.map((photo) => (
-                            <div key={photo.id} style={{ background: '#0f172a', borderRadius: '8px', overflow: 'hidden', border: '1px solid #334155' }}>
-                              <img src={photo.photo_url} alt={photo.team_name} style={{ width: '100%', height: '170px', objectFit: 'cover' }} />
-                              <div style={{ padding: '12px' }}>
-                                <h4 style={{ margin: '0 0 6px 0' }}>{photo.team_name}</h4>
-                                <p style={{ margin: 0, fontSize: '12px', color: '#94a3b8', wordBreak: 'break-all' }}>
-                                  Caricata da: {photo.uploaded_by || 'N/D'}
-                                </p>
-                              </div>
-                            </div>
-                          ))}
+                  <p style={{ color: '#94a3b8', fontSize: '13px', marginTop: '8px' }}>
+                    Sempre visibile fin da subito e aggiornata in tempo reale all'arrivo di nuove foto.
+                  </p>
+                  {photos.length === 0 ? (
+                    <p style={{ color: '#94a3b8' }}>Nessuna foto caricata al momento.</p>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '16px', marginTop: '15px' }}>
+                      {photos.map((photo) => (
+                        <div key={photo.id} style={{ background: '#0f172a', borderRadius: '8px', overflow: 'hidden', border: '1px solid #334155' }}>
+                          <img src={photo.photo_url} alt={photo.team_name} style={{ width: '100%', height: '170px', objectFit: 'cover' }} />
+                          <div style={{ padding: '12px' }}>
+                            <h4 style={{ margin: '0 0 6px 0' }}>{photo.team_name}</h4>
+                            <p style={{ margin: 0, fontSize: '12px', color: '#94a3b8', wordBreak: 'break-all' }}>
+                              Caricata da: {photo.uploaded_by || 'N/D'}
+                            </p>
+                          </div>
                         </div>
-                      )}
+                      ))}
                     </div>
+                  )}
+                </div>
 
-                    <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '20px', border: '1px solid #334155' }}>
-                      <h3>Imposta Scadenze Fasi</h3>
-                      <div style={{ marginBottom: '10px' }}>
-                        <label style={{ display: 'block', marginBottom: '4px' }}>Fine Caricamento Foto:</label>
-                        <input type="datetime-local" value={uploadDeadlineInput} onChange={(e) => setUploadDeadlineInput(e.target.value)} style={{ padding: '8px', borderRadius: '4px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }} />
-                      </div>
-                      <div style={{ marginBottom: '15px' }}>
-                        <label style={{ display: 'block', marginBottom: '4px' }}>Fine Votazione:</label>
-                        <input type="datetime-local" value={voteDeadlineInput} onChange={(e) => setVoteDeadlineInput(e.target.value)} style={{ padding: '8px', borderRadius: '4px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }} />
-                      </div>
-                      <button type="button" onClick={handleSaveDeadlines} style={{ background: '#f59e0b', color: '#0f172a', padding: '8px 16px', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}>Salva Scadenze</button>
-                    </div>
+                <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '20px', border: '1px solid #334155' }}>
+                  <h3>Imposta Scadenze Fasi</h3>
+                  <div style={{ marginBottom: '10px' }}>
+                    <label style={{ display: 'block', marginBottom: '4px' }}>Fine Caricamento Foto:</label>
+                    <input type="datetime-local" value={uploadDeadlineInput} onChange={(e) => setUploadDeadlineInput(e.target.value)} style={{ padding: '8px', borderRadius: '4px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }} />
+                  </div>
+                  <div style={{ marginBottom: '15px' }}>
+                    <label style={{ display: 'block', marginBottom: '4px' }}>Fine Votazione:</label>
+                    <input type="datetime-local" value={voteDeadlineInput} onChange={(e) => setVoteDeadlineInput(e.target.value)} style={{ padding: '8px', borderRadius: '4px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }} />
+                  </div>
+                  <button onClick={handleSaveDeadlines} style={{ background: '#f59e0b', color: '#fff', padding: '8px 16px', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}>Salva Scadenze</button>
+                </div>
 
-                    <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', border: '1px solid #334155' }}>
-                      <h3>Gestione Whitelist Email Aziendali</h3>
-                      <form onSubmit={handleAddWhitelist} style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
-                        <input
-                          type="email"
-                          placeholder="nuova.email@hqe.it"
-                          value={newEmail}
-                          onChange={(e) => setNewEmail(e.target.value)}
-                          style={{ padding: '8px', borderRadius: '4px', flex: 1, border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
-                        />
-                        <button type="submit" disabled={whitelistLoading} style={{ background: '#10b981', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer' }}>Aggiungi Email</button>
-                      </form>
-                      <ul style={{ maxHeight: '200px', overflowY: 'auto', background: '#0f172a', padding: '10px 15px', borderRadius: '4px', listStyle: 'none' }}>
-                        {whitelist.map((u) => (
-                          <li key={u.email} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid #1e293b' }}>
-                            <span>{u.email} {u.is_admin ? '👑 (Admin)' : ''}</span>
-                            {!u.is_admin && (
-                              <button type="button" disabled={whitelistLoading} onClick={() => handleRemoveWhitelist(u.email)} style={{ background: '#ef4444', color: '#fff', border: 'none', padding: '2px 8px', borderRadius: '3px', cursor: 'pointer' }}>Rimuovi</button>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  </>
-                )}
+                <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', border: '1px solid #334155' }}>
+                  <h3>Gestione Whitelist Email Aziendali</h3>
+                  <form onSubmit={handleAddWhitelist} style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
+                    <input
+                      type="email"
+                      placeholder="nuova.email@hqe.it"
+                      value={newEmail}
+                      onChange={(e) => setNewEmail(e.target.value)}
+                      style={{ padding: '8px', borderRadius: '4px', flex: 1, border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
+                    />
+                    <button type="submit" style={{ background: '#10b981', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer' }}>Aggiungi Email</button>
+                  </form>
+                  <ul style={{ maxHeight: '200px', overflowY: 'auto', background: '#0f172a', padding: '10px 15px', borderRadius: '4px', listStyle: 'none' }}>
+                    {whitelist.map((u) => (
+                      <li key={u.email} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid #1e293b' }}>
+                        <span>{u.email} {u.is_admin ? '👑 (Admin)' : ''}</span>
+                        {!u.is_admin && (
+                          <button onClick={() => handleRemoveWhitelist(u.email)} style={{ background: '#ef4444', color: '#fff', border: 'none', padding: '2px 8px', borderRadius: '3px', cursor: 'pointer' }}>Rimuovi</button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               </section>
             )}
           </>
