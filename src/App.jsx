@@ -7,7 +7,6 @@ const supabase = createClient(
 );
 
 const STORAGE_USER_KEY = 'hqe_contest_user_email';
-const STORAGE_ADMIN_UNLOCKED_KEY = 'hqe_contest_admin_unlocked';
 
 export default function App() {
   const [activeEmail, setActiveEmail] = useState(() => {
@@ -16,9 +15,7 @@ export default function App() {
   const [emailInput, setEmailInput] = useState('');
 
   const [isAdminEmail, setIsAdminEmail] = useState(false);
-  const [adminUnlocked, setAdminUnlocked] = useState(() => {
-    return localStorage.getItem(STORAGE_ADMIN_UNLOCKED_KEY) === 'true';
-  });
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
 
   const [settings, setSettings] = useState(null);
@@ -109,24 +106,15 @@ export default function App() {
         .then(async ({ data, error }) => {
           if (error || !data) {
             localStorage.removeItem(STORAGE_USER_KEY);
-            localStorage.removeItem(STORAGE_ADMIN_UNLOCKED_KEY);
             setActiveEmail('');
             setIsAdminEmail(false);
             setAdminUnlocked(false);
             return;
           }
 
-          const adminFlag = Boolean(data.is_admin);
-          setIsAdminEmail(adminFlag);
-          if (!adminFlag) {
-            localStorage.removeItem(STORAGE_ADMIN_UNLOCKED_KEY);
-            setAdminUnlocked(false);
-          }
-
+          setIsAdminEmail(Boolean(data.is_admin));
+          setAdminUnlocked(false);
           await fetchUserVotes(activeEmail);
-          if (adminFlag && localStorage.getItem(STORAGE_ADMIN_UNLOCKED_KEY) === 'true') {
-            await fetchWhitelist();
-          }
         });
     }
   }, []);
@@ -159,47 +147,31 @@ export default function App() {
     setLoading(true);
 
     const normalizedEmail = emailInput.trim().toLowerCase();
-    if (!normalizedEmail) {
-      setLoading(false);
-      return;
-    }
-
-    const { data: allowed, error: checkErr } = await supabase
+    const { data: allowed } = await supabase
       .from('users_whitelist')
       .select('email, is_admin')
       .eq('email', normalizedEmail)
       .single();
 
-    if (checkErr || !allowed) {
+    if (!allowed) {
       alert('Email non presente tra le utenze autorizzate.');
       setLoading(false);
       return;
     }
 
-    const adminFlag = Boolean(allowed.is_admin);
     localStorage.setItem(STORAGE_USER_KEY, normalizedEmail);
-    localStorage.removeItem(STORAGE_ADMIN_UNLOCKED_KEY);
-
     setActiveEmail(normalizedEmail);
-    setIsAdminEmail(adminFlag);
+    setIsAdminEmail(Boolean(allowed.is_admin));
     setAdminUnlocked(false);
-    setAdminPasswordInput('');
     setEmailInput('');
-
     await fetchUserVotes(normalizedEmail);
     setLoading(false);
   };
 
   const handleUnlockAdmin = async (e) => {
     e.preventDefault();
-    if (!activeEmail || !isAdminEmail) return;
-
-    if (!adminPasswordInput) {
-      alert('Inserisci la password admin.');
-      return;
-    }
-
     setLoading(true);
+
     const { error } = await supabase.auth.signInWithPassword({
       email: activeEmail,
       password: adminPasswordInput
@@ -212,18 +184,13 @@ export default function App() {
       return;
     }
 
-    localStorage.setItem(STORAGE_ADMIN_UNLOCKED_KEY, 'true');
     setAdminUnlocked(true);
     setAdminPasswordInput('');
     await fetchWhitelist();
   };
 
-  const handleLogout = async () => {
-    if (adminUnlocked) {
-      await supabase.auth.signOut().catch(() => {});
-    }
+  const handleLogout = () => {
     localStorage.removeItem(STORAGE_USER_KEY);
-    localStorage.removeItem(STORAGE_ADMIN_UNLOCKED_KEY);
     setActiveEmail('');
     setIsAdminEmail(false);
     setAdminUnlocked(false);
