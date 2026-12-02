@@ -7,17 +7,19 @@ const supabase = createClient(
 );
 
 const STORAGE_USER_KEY = 'hqe_contest_user_email';
+const STORAGE_ADMIN_UNLOCKED_KEY = 'hqe_contest_admin_unlocked';
 
 export default function App() {
-  const [session, setSession] = useState(null);
-  const [guestEmail, setGuestEmail] = useState(() => {
+  const [activeEmail, setActiveEmail] = useState(() => {
     return (localStorage.getItem(STORAGE_USER_KEY) || '').trim().toLowerCase();
   });
-
   const [emailInput, setEmailInput] = useState('');
-  const [passwordInput, setPasswordInput] = useState('');
-  const [requiresPassword, setRequiresPassword] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
+
+  const [isAdminEmail, setIsAdminEmail] = useState(false);
+  const [adminUnlocked, setAdminUnlocked] = useState(() => {
+    return localStorage.getItem(STORAGE_ADMIN_UNLOCKED_KEY) === 'true';
+  });
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
 
   const [settings, setSettings] = useState(null);
   const [photos, setPhotos] = useState([]);
@@ -32,33 +34,6 @@ export default function App() {
   const [voteDeadlineInput, setVoteDeadlineInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [whitelistLoading, setWhitelistLoading] = useState(false);
-
-  const activeEmail = session?.user?.email
-    ? session.user.email.trim().toLowerCase()
-    : guestEmail;
-
-  const checkAdminStatus = async (targetEmail) => {
-    const cleaned = (targetEmail || '').trim().toLowerCase();
-    if (!cleaned) {
-      setIsAdmin(false);
-      return false;
-    }
-
-    const { data, error } = await supabase
-      .from('users_whitelist')
-      .select('is_admin')
-      .eq('email', cleaned)
-      .single();
-
-    if (error || !data) {
-      setIsAdmin(false);
-      return false;
-    }
-
-    const adminFlag = Boolean(data.is_admin);
-    setIsAdmin(adminFlag);
-    return adminFlag;
-  };
 
   const fetchSettings = async () => {
     const { data, error } = await supabase.from('contest_settings').select('*').single();
@@ -125,59 +100,42 @@ export default function App() {
     fetchSettings();
     fetchPhotos();
 
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
-      setSession(session);
-      if (session?.user?.email) {
-        const cleaned = session.user.email.trim().toLowerCase();
-        const adminFlag = await checkAdminStatus(cleaned);
-        await fetchUserVotes(cleaned);
-        if (adminFlag) {
-          await fetchWhitelist();
-        }
-      } else if (guestEmail) {
-        const { data } = await supabase
-          .from('users_whitelist')
-          .select('email, is_admin')
-          .eq('email', guestEmail)
-          .single();
+    if (activeEmail) {
+      supabase
+        .from('users_whitelist')
+        .select('email, is_admin')
+        .eq('email', activeEmail)
+        .single()
+        .then(async ({ data, error }) => {
+          if (error || !data) {
+            localStorage.removeItem(STORAGE_USER_KEY);
+            localStorage.removeItem(STORAGE_ADMIN_UNLOCKED_KEY);
+            setActiveEmail('');
+            setIsAdminEmail(false);
+            setAdminUnlocked(false);
+            return;
+          }
 
-        if (!data) {
-          localStorage.removeItem(STORAGE_USER_KEY);
-          setGuestEmail('');
-        } else if (data.is_admin) {
-          localStorage.removeItem(STORAGE_USER_KEY);
-          setGuestEmail('');
-          setEmailInput(guestEmail);
-          setRequiresPassword(true);
-        } else {
-          setIsAdmin(false);
-          await fetchUserVotes(guestEmail);
-        }
-      }
-    });
+          const adminFlag = Boolean(data.is_admin);
+          setIsAdminEmail(adminFlag);
+          if (!adminFlag) {
+            localStorage.removeItem(STORAGE_ADMIN_UNLOCKED_KEY);
+            setAdminUnlocked(false);
+          }
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      setSession(session);
-      if (session?.user?.email) {
-        const cleaned = session.user.email.trim().toLowerCase();
-        const adminFlag = await checkAdminStatus(cleaned);
-        await fetchUserVotes(cleaned);
-        if (adminFlag) {
-          await fetchWhitelist();
-        }
-      } else {
-        setIsAdmin(false);
-      }
-    });
-
-    return () => subscription.unsubscribe();
+          await fetchUserVotes(activeEmail);
+          if (adminFlag && localStorage.getItem(STORAGE_ADMIN_UNLOCKED_KEY) === 'true') {
+            await fetchWhitelist();
+          }
+        });
+    }
   }, []);
 
   useEffect(() => {
-    if (activeEmail && isAdmin) {
+    if (activeEmail && isAdminEmail && adminUnlocked) {
       fetchWhitelist();
     }
-  }, [activeEmail, isAdmin]);
+  }, [activeEmail, isAdminEmail, adminUnlocked]);
 
   useEffect(() => {
     const channel = supabase
@@ -218,62 +176,58 @@ export default function App() {
       return;
     }
 
-    if (allowed.is_admin) {
-      if (!requiresPassword) {
-        setRequiresPassword(true);
-        setLoading(false);
-        return;
-      }
-
-      if (!passwordInput) {
-        alert('Inserisci la password admin.');
-        setLoading(false);
-        return;
-      }
-
-      const { error: signInErr } = await supabase.auth.signInWithPassword({
-        email: normalizedEmail,
-        password: passwordInput
-      });
-
-      if (signInErr) {
-        alert(`Accesso admin non riuscito: ${signInErr.message}`);
-        setLoading(false);
-        return;
-      }
-
-      localStorage.removeItem(STORAGE_USER_KEY);
-      setGuestEmail('');
-      setIsAdmin(true);
-      setEmailInput('');
-      setPasswordInput('');
-      setRequiresPassword(false);
-      await fetchUserVotes(normalizedEmail);
-      await fetchWhitelist();
-      setLoading(false);
-      return;
-    }
-
+    const adminFlag = Boolean(allowed.is_admin);
     localStorage.setItem(STORAGE_USER_KEY, normalizedEmail);
-    setGuestEmail(normalizedEmail);
-    setIsAdmin(false);
+    localStorage.removeItem(STORAGE_ADMIN_UNLOCKED_KEY);
+
+    setActiveEmail(normalizedEmail);
+    setIsAdminEmail(adminFlag);
+    setAdminUnlocked(false);
+    setAdminPasswordInput('');
     setEmailInput('');
-    setPasswordInput('');
-    setRequiresPassword(false);
+
     await fetchUserVotes(normalizedEmail);
     setLoading(false);
   };
 
+  const handleUnlockAdmin = async (e) => {
+    e.preventDefault();
+    if (!activeEmail || !isAdminEmail) return;
+
+    if (!adminPasswordInput) {
+      alert('Inserisci la password admin.');
+      return;
+    }
+
+    setLoading(true);
+    const { error } = await supabase.auth.signInWithPassword({
+      email: activeEmail,
+      password: adminPasswordInput
+    });
+
+    setLoading(false);
+
+    if (error) {
+      alert(`Password non valida: ${error.message}`);
+      return;
+    }
+
+    localStorage.setItem(STORAGE_ADMIN_UNLOCKED_KEY, 'true');
+    setAdminUnlocked(true);
+    setAdminPasswordInput('');
+    await fetchWhitelist();
+  };
+
   const handleLogout = async () => {
-    if (session) {
-      await supabase.auth.signOut();
+    if (adminUnlocked) {
+      await supabase.auth.signOut().catch(() => {});
     }
     localStorage.removeItem(STORAGE_USER_KEY);
-    setGuestEmail('');
-    setSession(null);
-    setIsAdmin(false);
-    setRequiresPassword(false);
-    setPasswordInput('');
+    localStorage.removeItem(STORAGE_ADMIN_UNLOCKED_KEY);
+    setActiveEmail('');
+    setIsAdminEmail(false);
+    setAdminUnlocked(false);
+    setAdminPasswordInput('');
     setUserVotes([]);
   };
 
@@ -281,7 +235,7 @@ export default function App() {
     e.preventDefault();
     if (!file || !teamName.trim() || !activeEmail) return;
 
-    if (settings && new Date() > new Date(settings.upload_deadline) && !isAdmin) {
+    if (settings && new Date() > new Date(settings.upload_deadline) && !adminUnlocked) {
       alert('Il termine per il caricamento delle foto è scaduto!');
       return;
     }
@@ -440,7 +394,7 @@ export default function App() {
     now <= voteDeadline
   );
 
-  const showPublicGallery = !isAdmin && isVotePhase;
+  const showPublicGallery = !adminUnlocked && isVotePhase;
 
   return (
     <div style={{ backgroundColor: '#0f172a', color: '#f8fafc', minHeight: '100vh', fontFamily: 'Segoe UI, sans-serif' }}>
@@ -450,6 +404,7 @@ export default function App() {
         </h1>
         {activeEmail && (
           <button
+            type="button"
             onClick={handleLogout}
             style={{ background: '#475569', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer' }}
           >
@@ -462,39 +417,22 @@ export default function App() {
         {!activeEmail ? (
           <div style={{ background: '#1e293b', padding: '40px', borderRadius: '12px', textAlign: 'center', maxWidth: '450px', margin: '50px auto', border: '1px solid #334155' }}>
             <h2 style={{ marginTop: 0, color: '#38bdf8' }}>CONTEST NATALIZIO HQE</h2>
-            <p style={{ color: '#94a3b8', fontSize: '14px' }}>
-              {requiresPassword
-                ? 'Account admin rilevato: inserisci la password per accedere.'
-                : 'Inserisci la tua email aziendale per accedere all\'app.'}
-            </p>
+            <p style={{ color: '#94a3b8', fontSize: '14px' }}>Inserisci la tua email aziendale per accedere all'app.</p>
             <form onSubmit={handleLogin} style={{ marginTop: '20px' }}>
               <input
                 type="email"
                 placeholder="nome.cognome@hqe.it"
                 value={emailInput}
-                onChange={(e) => {
-                  setEmailInput(e.target.value);
-                  if (requiresPassword) setRequiresPassword(false);
-                }}
+                onChange={(e) => setEmailInput(e.target.value)}
                 required
-                style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff', marginBottom: '12px', boxSizing: 'border-box' }}
+                style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff', marginBottom: '15px', boxSizing: 'border-box' }}
               />
-              {requiresPassword && (
-                <input
-                  type="password"
-                  placeholder="Password admin"
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  required
-                  style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff', marginBottom: '15px', boxSizing: 'border-box' }}
-                />
-              )}
               <button
                 type="submit"
                 disabled={loading}
                 style={{ width: '100%', padding: '12px', background: '#0284c7', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}
               >
-                {requiresPassword ? 'Accedi come Admin' : 'Entra'}
+                Entra
               </button>
             </form>
           </div>
@@ -509,7 +447,7 @@ export default function App() {
               </p>
             </div>
 
-            {(isUploadPhase || isAdmin) && (
+            {(isUploadPhase || adminUnlocked) && (
               <section style={{ background: '#1e293b', padding: '25px', borderRadius: '10px', marginBottom: '30px', border: '1px solid #334155' }}>
                 <h3 style={{ marginTop: 0, color: '#38bdf8' }}>Carica la foto del tuo TEAM</h3>
                 <form onSubmit={handleUpload}>
@@ -538,7 +476,7 @@ export default function App() {
               </section>
             )}
 
-            {!isAdmin && (
+            {!adminUnlocked && (
               <section style={{ marginBottom: '40px' }}>
                 <h3>Galleria Foto Team e Votazioni</h3>
                 {!showPublicGallery ? (
@@ -596,114 +534,144 @@ export default function App() {
               </section>
             )}
 
-            {isAdmin && (
+            {isAdminEmail && (
               <section style={{ marginTop: '50px', borderTop: '2px solid #334155', paddingTop: '30px' }}>
-                <h2 style={{ color: '#f59e0b' }}>🛠️ Pannello Amministrazione</h2>
+                <h2 style={{ color: '#f59e0b' }}>🛠️ Sezione Amministrazione</h2>
 
-                <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '25px', border: '1px solid #334155' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                    <h3 style={{ margin: 0, color: '#38bdf8' }}>🖼️ Galleria Admin (Live - {photos.length} foto)</h3>
-                    <button
-                      onClick={fetchPhotos}
-                      style={{ background: '#334155', color: '#fff', border: '1px solid #64748b', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '13px' }}
-                    >
-                      Aggiorna ora
-                    </button>
+                {!adminUnlocked ? (
+                  <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', border: '1px solid #f59e0b', maxWidth: '460px' }}>
+                    <h3 style={{ marginTop: 0, color: '#f59e0b' }}>Sezione Admin Bloccata</h3>
+                    <p style={{ color: '#94a3b8', fontSize: '13px' }}>
+                      Inserisci la password per sbloccare la sezione amministratore per <strong>{activeEmail}</strong>.
+                    </p>
+                    <form onSubmit={handleUnlockAdmin} style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                      <input
+                        type="password"
+                        placeholder="Password admin"
+                        value={adminPasswordInput}
+                        onChange={(e) => setAdminPasswordInput(e.target.value)}
+                        required
+                        style={{ padding: '10px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff', flex: 1, minWidth: '180px' }}
+                      />
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        style={{ background: '#f59e0b', color: '#0f172a', border: 'none', padding: '10px 18px', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}
+                      >
+                        Sblocca
+                      </button>
+                    </form>
                   </div>
-                  <p style={{ color: '#94a3b8', fontSize: '13px', marginTop: '8px' }}>
-                    Visibile fin da subito anche prima dell'apertura delle votazioni. Si aggiorna automaticamente ogni volta che viene caricata una nuova foto.
-                  </p>
-
-                  {photos.length === 0 ? (
-                    <p style={{ color: '#94a3b8' }}>Nessuna foto caricata al momento.</p>
-                  ) : (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '16px', marginTop: '15px' }}>
-                      {photos.map((photo) => (
-                        <div
-                          key={photo.id}
-                          style={{ background: '#0f172a', borderRadius: '8px', overflow: 'hidden', border: '1px solid #334155' }}
+                ) : (
+                  <>
+                    <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '25px', border: '1px solid #334155' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                        <h3 style={{ margin: 0, color: '#38bdf8' }}>🖼️ Galleria Admin (Live - {photos.length} foto)</h3>
+                        <button
+                          type="button"
+                          onClick={fetchPhotos}
+                          style={{ background: '#334155', color: '#fff', border: '1px solid #64748b', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '13px' }}
                         >
-                          <img
-                            src={photo.photo_url}
-                            alt={photo.team_name}
-                            style={{ width: '100%', height: '170px', objectFit: 'cover' }}
-                          />
-                          <div style={{ padding: '12px' }}>
-                            <h4 style={{ margin: '0 0 6px 0' }}>{photo.team_name}</h4>
-                            <p style={{ margin: 0, fontSize: '12px', color: '#94a3b8', wordBreak: 'break-all' }}>
-                              Caricata da: {photo.uploaded_by || 'N/D'}
-                            </p>
-                          </div>
+                          Aggiorna ora
+                        </button>
+                      </div>
+                      <p style={{ color: '#94a3b8', fontSize: '13px', marginTop: '8px' }}>
+                        Visibile fin da subito anche prima dell'apertura delle votazioni. Si aggiorna automaticamente ogni volta che viene caricata una nuova foto.
+                      </p>
+
+                      {photos.length === 0 ? (
+                        <p style={{ color: '#94a3b8' }}>Nessuna foto caricata al momento.</p>
+                      ) : (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '16px', marginTop: '15px' }}>
+                          {photos.map((photo) => (
+                            <div
+                              key={photo.id}
+                              style={{ background: '#0f172a', borderRadius: '8px', overflow: 'hidden', border: '1px solid #334155' }}
+                            >
+                              <img
+                                src={photo.photo_url}
+                                alt={photo.team_name}
+                                style={{ width: '100%', height: '170px', objectFit: 'cover' }}
+                              />
+                              <div style={{ padding: '12px' }}>
+                                <h4 style={{ margin: '0 0 6px 0' }}>{photo.team_name}</h4>
+                                <p style={{ margin: 0, fontSize: '12px', color: '#94a3b8', wordBreak: 'break-all' }}>
+                                  Caricata da: {photo.uploaded_by || 'N/D'}
+                                </p>
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                      )}
                     </div>
-                  )}
-                </div>
 
-                <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '20px', border: '1px solid #334155' }}>
-                  <h3>Imposta Scadenze Fasi</h3>
-                  <div style={{ marginBottom: '10px' }}>
-                    <label style={{ display: 'block', marginBottom: '4px' }}>Fine Caricamento Foto (Inizio Votazione):</label>
-                    <input
-                      type="datetime-local"
-                      value={uploadDeadlineInput}
-                      onChange={(e) => setUploadDeadlineInput(e.target.value)}
-                      style={{ padding: '8px', borderRadius: '4px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
-                    />
-                  </div>
-                  <div style={{ marginBottom: '15px' }}>
-                    <label style={{ display: 'block', marginBottom: '4px' }}>Fine Votazione:</label>
-                    <input
-                      type="datetime-local"
-                      value={voteDeadlineInput}
-                      onChange={(e) => setVoteDeadlineInput(e.target.value)}
-                      style={{ padding: '8px', borderRadius: '4px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
-                    />
-                  </div>
-                  <button
-                    onClick={handleSaveDeadlines}
-                    style={{ background: '#f59e0b', color: '#0f172a', padding: '8px 16px', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
-                  >
-                    Salva Scadenze
-                  </button>
-                </div>
+                    <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', marginBottom: '20px', border: '1px solid #334155' }}>
+                      <h3>Imposta Scadenze Fasi</h3>
+                      <div style={{ marginBottom: '10px' }}>
+                        <label style={{ display: 'block', marginBottom: '4px' }}>Fine Caricamento Foto (Inizio Votazione):</label>
+                        <input
+                          type="datetime-local"
+                          value={uploadDeadlineInput}
+                          onChange={(e) => setUploadDeadlineInput(e.target.value)}
+                          style={{ padding: '8px', borderRadius: '4px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
+                        />
+                      </div>
+                      <div style={{ marginBottom: '15px' }}>
+                        <label style={{ display: 'block', marginBottom: '4px' }}>Fine Votazione:</label>
+                        <input
+                          type="datetime-local"
+                          value={voteDeadlineInput}
+                          onChange={(e) => setVoteDeadlineInput(e.target.value)}
+                          style={{ padding: '8px', borderRadius: '4px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSaveDeadlines}
+                        style={{ background: '#f59e0b', color: '#0f172a', padding: '8px 16px', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}
+                      >
+                        Salva Scadenze
+                      </button>
+                    </div>
 
-                <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', border: '1px solid #334155' }}>
-                  <h3>Gestione Email Abilitate (Whitelist)</h3>
-                  <form onSubmit={handleAddWhitelist} style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
-                    <input
-                      type="email"
-                      placeholder="nuova.email@hqe.it"
-                      value={newEmail}
-                      onChange={(e) => setNewEmail(e.target.value)}
-                      style={{ padding: '8px', borderRadius: '4px', flex: 1, border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
-                    />
-                    <button
-                      type="submit"
-                      disabled={whitelistLoading}
-                      style={{ background: '#10b981', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer' }}
-                    >
-                      Aggiungi Email
-                    </button>
-                  </form>
-                  <ul style={{ maxHeight: '200px', overflowY: 'auto', background: '#0f172a', padding: '10px 15px', borderRadius: '4px', listStyle: 'none' }}>
-                    {whitelist.map((u) => (
-                      <li key={u.email} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid #1e293b' }}>
-                        <span>{u.email} {u.is_admin ? '👑 (Admin)' : ''}</span>
-                        {!u.is_admin && (
-                          <button
-                            type="button"
-                            disabled={whitelistLoading}
-                            onClick={() => handleRemoveWhitelist(u.email)}
-                            style={{ background: '#ef4444', color: '#fff', border: 'none', padding: '4px 10px', borderRadius: '3px', cursor: 'pointer' }}
-                          >
-                            Rimuovi
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
+                    <div style={{ background: '#1e293b', padding: '20px', borderRadius: '8px', border: '1px solid #334155' }}>
+                      <h3>Gestione Email Abilitate (Whitelist)</h3>
+                      <form onSubmit={handleAddWhitelist} style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
+                        <input
+                          type="email"
+                          placeholder="nuova.email@hqe.it"
+                          value={newEmail}
+                          onChange={(e) => setNewEmail(e.target.value)}
+                          style={{ padding: '8px', borderRadius: '4px', flex: 1, border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
+                        />
+                        <button
+                          type="submit"
+                          disabled={whitelistLoading}
+                          style={{ background: '#10b981', color: '#fff', border: 'none', padding: '8px 16px', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer' }}
+                        >
+                          Aggiungi Email
+                        </button>
+                      </form>
+                      <ul style={{ maxHeight: '200px', overflowY: 'auto', background: '#0f172a', padding: '10px 15px', borderRadius: '4px', listStyle: 'none' }}>
+                        {whitelist.map((u) => (
+                          <li key={u.email} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid #1e293b' }}>
+                            <span>{u.email} {u.is_admin ? '👑 (Admin)' : ''}</span>
+                            {!u.is_admin && (
+                              <button
+                                type="button"
+                                disabled={whitelistLoading}
+                                onClick={() => handleRemoveWhitelist(u.email)}
+                                style={{ background: '#ef4444', color: '#fff', border: 'none', padding: '4px 10px', borderRadius: '3px', cursor: 'pointer' }}
+                              >
+                                Rimuovi
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </>
+                )}
               </section>
             )}
           </>
