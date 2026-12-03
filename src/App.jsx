@@ -87,7 +87,7 @@ export default function App() {
     const { data, error } = await supabase
       .from('users_whitelist')
       .select('is_admin')
-      .eq('email', cleaned)
+      .ilike('email', cleaned)
       .eq('is_admin', true)
       .maybeSingle();
 
@@ -137,7 +137,7 @@ export default function App() {
     const { data, error } = await supabase
       .from('votes')
       .select('photo_id')
-      .eq('voter_email', voterEmail.trim().toLowerCase());
+      .ilike('voter_email', voterEmail.trim().toLowerCase());
     if (!error) setUserVotes((data || []).map((v) => v.photo_id));
   };
 
@@ -337,14 +337,22 @@ export default function App() {
   };
 
   const handleRemoveAdminEmail = async (targetEmail) => {
-    const cleanedTarget = targetEmail.trim().toLowerCase();
-    const { error } = await supabase
+    const cleanedTarget = (targetEmail || '').trim().toLowerCase();
+    if (!cleanedTarget) return;
+
+    const { data, error } = await supabase
       .from('users_whitelist')
       .delete()
-      .eq('email', cleanedTarget);
+      .ilike('email', cleanedTarget)
+      .select();
 
     if (error) {
       alert(`Errore rimozione mail admin: ${error.message}`);
+      return;
+    }
+
+    if (!data || data.length === 0) {
+      alert('Nessuna riga eliminata: controlla i permessi (policy DELETE) su users_whitelist in Supabase.');
       return;
     }
 
