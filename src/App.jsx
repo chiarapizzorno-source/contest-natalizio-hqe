@@ -29,6 +29,7 @@ export default function App() {
   const [voteStartInput, setVoteStartInput] = useState('');
   const [voteDeadlineInput, setVoteDeadlineInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [deletingPhotoId, setDeletingPhotoId] = useState(null);
 
   useEffect(() => {
     if (activeEmail) {
@@ -217,6 +218,54 @@ export default function App() {
     setLoading(false);
     fetchPhotos();
     alert('Foto caricata con successo!');
+  };
+
+  const extractStoragePath = (photoUrl) => {
+    if (!photoUrl) return null;
+    const marker = '/contest-photos/';
+    const idx = photoUrl.indexOf(marker);
+    if (idx === -1) return null;
+    const rawPath = photoUrl.slice(idx + marker.length).split('?')[0];
+    return decodeURIComponent(rawPath);
+  };
+
+  const handleDeletePhoto = async (photo) => {
+    if (!isAdmin || !photo?.id) return;
+
+    const confirmed = window.confirm(
+      `Vuoi davvero eliminare la foto del team "${photo.team_name}"? L'azione non può essere annullata.`
+    );
+    if (!confirmed) return;
+
+    setDeletingPhotoId(photo.id);
+
+    const storagePath = extractStoragePath(photo.photo_url);
+    if (storagePath) {
+      const { error: storageErr } = await supabase.storage
+        .from('contest-photos')
+        .remove([storagePath]);
+      if (storageErr) {
+        console.warn('Avviso rimozione file storage:', storageErr.message);
+      }
+    }
+
+    await supabase.from('votes').delete().eq('photo_id', photo.id);
+
+    const { error: deleteErr } = await supabase
+      .from('team_photos')
+      .delete()
+      .eq('id', photo.id);
+
+    setDeletingPhotoId(null);
+
+    if (deleteErr) {
+      alert(`Errore eliminazione foto: ${deleteErr.message}`);
+      return;
+    }
+
+    setPhotos((prev) => prev.filter((p) => p.id !== photo.id));
+    await fetchAllVotes();
+    if (activeEmail) await fetchUserVotes(activeEmail);
   };
 
   const handleVoteToggle = async (photoId) => {
@@ -552,17 +601,42 @@ export default function App() {
                     <p style={{ color: '#94a3b8' }}>Nessuna foto caricata al momento.</p>
                   ) : (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '16px', marginTop: '15px' }}>
-                      {photos.map((photo) => (
-                        <div key={photo.id} style={{ background: '#0f172a', borderRadius: '8px', overflow: 'hidden', border: '1px solid #334155' }}>
-                          <img src={photo.photo_url} alt={photo.team_name} style={{ width: '100%', height: '170px', objectFit: 'cover' }} />
-                          <div style={{ padding: '12px' }}>
-                            <h4 style={{ margin: '0 0 6px 0' }}>{photo.team_name}</h4>
-                            <p style={{ margin: 0, fontSize: '12px', color: '#94a3b8', wordBreak: 'break-all' }}>
-                              Caricata da: {photo.uploaded_by || 'N/D'}
-                            </p>
+                      {photos.map((photo) => {
+                        const isDeleting = deletingPhotoId === photo.id;
+                        return (
+                          <div key={photo.id} style={{ background: '#0f172a', borderRadius: '8px', overflow: 'hidden', border: '1px solid #334155', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                            <div>
+                              <img src={photo.photo_url} alt={photo.team_name} style={{ width: '100%', height: '170px', objectFit: 'cover' }} />
+                              <div style={{ padding: '12px' }}>
+                                <h4 style={{ margin: '0 0 6px 0' }}>{photo.team_name}</h4>
+                                <p style={{ margin: 0, fontSize: '12px', color: '#94a3b8', wordBreak: 'break-all' }}>
+                                  Caricata da: {photo.uploaded_by || 'N/D'}
+                                </p>
+                              </div>
+                            </div>
+                            <div style={{ padding: '0 12px 12px 12px' }}>
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => handleDeletePhoto(photo)}
+                                style={{
+                                  width: '100%',
+                                  padding: '8px 10px',
+                                  background: isDeleting ? '#7f1d1d' : '#ef4444',
+                                  color: '#fff',
+                                  border: 'none',
+                                  borderRadius: '5px',
+                                  cursor: isDeleting ? 'not-allowed' : 'pointer',
+                                  fontWeight: 'bold',
+                                  fontSize: '13px'
+                                }}
+                              >
+                                {isDeleting ? 'Eliminazione...' : 'Elimina Foto 🗑️'}
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
