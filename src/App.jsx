@@ -20,6 +20,7 @@ export default function App() {
   const [allVotes, setAllVotes] = useState([]);
   const [userVotes, setUserVotes] = useState([]);
   const [adminEmails, setAdminEmails] = useState([]);
+  const [expandedPhotoVotes, setExpandedPhotoVotes] = useState({});
 
   const [teamName, setTeamName] = useState('');
   const [file, setFile] = useState(null);
@@ -373,6 +374,13 @@ export default function App() {
     alert('Scadenze aggiornate correttamente.');
   };
 
+  const togglePhotoVotersList = (photoId) => {
+    setExpandedPhotoVotes((prev) => ({
+      ...prev,
+      [photoId]: !prev[photoId]
+    }));
+  };
+
   const now = new Date();
   const uploadDeadline = settings?.upload_deadline ? new Date(settings.upload_deadline) : null;
   const voteStartDeadline = settings?.vote_start_deadline
@@ -389,16 +397,21 @@ export default function App() {
   );
   const showPublicGallery = !isAdmin && isVotePhase;
 
-  const voteCountByPhoto = allVotes.reduce((acc, v) => {
-    acc[v.photo_id] = (acc[v.photo_id] || 0) + 1;
+  const votersByPhoto = allVotes.reduce((acc, v) => {
+    if (!acc[v.photo_id]) acc[v.photo_id] = [];
+    if (v.voter_email) acc[v.photo_id].push(v.voter_email);
     return acc;
   }, {});
 
   const leaderboard = [...photos]
-    .map((photo) => ({
-      ...photo,
-      votesCount: voteCountByPhoto[photo.id] || 0
-    }))
+    .map((photo) => {
+      const voters = votersByPhoto[photo.id] || [];
+      return {
+        ...photo,
+        voters,
+        votesCount: voters.length
+      };
+    })
     .sort((a, b) => b.votesCount - a.votesCount || a.id - b.id);
 
   const getMedal = (index) => {
@@ -546,39 +559,95 @@ export default function App() {
                     <p style={{ color: '#94a3b8', marginTop: '12px' }}>Nessuna foto o voto registrato al momento.</p>
                   ) : (
                     <div style={{ display: 'grid', gap: '10px', marginTop: '15px' }}>
-                      {leaderboard.map((item, idx) => (
-                        <div
-                          key={item.id}
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: '12px',
-                            background: '#0f172a',
-                            padding: '10px 14px',
-                            borderRadius: '6px',
-                            border: idx < 3 ? '1px solid #f59e0b' : '1px solid #334155'
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                            <strong style={{ fontSize: '18px', minWidth: '32px' }}>{getMedal(idx)}</strong>
-                            <img
-                              src={item.photo_url}
-                              alt={item.team_name}
-                              style={{ width: '52px', height: '52px', objectFit: 'cover', borderRadius: '4px' }}
-                            />
-                            <div>
-                              <div style={{ fontWeight: 'bold' }}>{item.team_name}</div>
-                              <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-                                Caricata da: {item.uploaded_by || 'N/D'}
+                      {leaderboard.map((item, idx) => {
+                        const isExpanded = Boolean(expandedPhotoVotes[item.id]);
+                        return (
+                          <div
+                            key={item.id}
+                            style={{
+                              background: '#0f172a',
+                              padding: '10px 14px',
+                              borderRadius: '6px',
+                              border: idx < 3 ? '1px solid #f59e0b' : '1px solid #334155'
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '12px'
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                <strong style={{ fontSize: '18px', minWidth: '32px' }}>{getMedal(idx)}</strong>
+                                <img
+                                  src={item.photo_url}
+                                  alt={item.team_name}
+                                  style={{ width: '52px', height: '52px', objectFit: 'cover', borderRadius: '4px' }}
+                                />
+                                <div>
+                                  <div style={{ fontWeight: 'bold' }}>{item.team_name}</div>
+                                  <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+                                    Caricata da: {item.uploaded_by || 'N/D'}
+                                  </div>
+                                </div>
                               </div>
+                              <button
+                                type="button"
+                                onClick={() => togglePhotoVotersList(item.id)}
+                                title="Mostra o nascondi chi ha votato"
+                                style={{
+                                  background: isExpanded ? '#0284c7' : '#1e293b',
+                                  color: isExpanded ? '#fff' : '#38bdf8',
+                                  border: '1px solid #38bdf8',
+                                  borderRadius: '999px',
+                                  padding: '5px 12px',
+                                  fontWeight: 'bold',
+                                  fontSize: '14px',
+                                  whiteSpace: 'nowrap',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                {item.votesCount} {item.votesCount === 1 ? 'voto' : 'voti'} {isExpanded ? '▲' : '▼'}
+                              </button>
                             </div>
+
+                            {isExpanded && (
+                              <div
+                                style={{
+                                  marginTop: '10px',
+                                  paddingTop: '10px',
+                                  borderTop: '1px solid #1e293b',
+                                  fontSize: '13px',
+                                  color: '#cbd5e1'
+                                }}
+                              >
+                                {item.voters.length === 0 ? (
+                                  <span style={{ color: '#94a3b8' }}>Nessun voto espresso per questa foto.</span>
+                                ) : (
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                    {item.voters.map((voter, vIdx) => (
+                                      <span
+                                        key={`${item.id}-${voter}-${vIdx}`}
+                                        style={{
+                                          background: '#1e293b',
+                                          border: '1px solid #334155',
+                                          padding: '3px 9px',
+                                          borderRadius: '4px',
+                                          fontSize: '12px'
+                                        }}
+                                      >
+                                        {voter}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
-                          <div style={{ fontWeight: 'bold', color: '#38bdf8', fontSize: '16px', whiteSpace: 'nowrap' }}>
-                            {item.votesCount} {item.votesCount === 1 ? 'voto' : 'voti'}
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
